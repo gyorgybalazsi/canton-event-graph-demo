@@ -3,5 +3,5 @@
 # Dependabot opens a PR to bump it when a new stable ships. This repo has no CI,
 # so build and run clippy on that branch locally before merging.
 [toolchain]
-channel = "1.96.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
