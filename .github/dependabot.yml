@@ -7,6 +7,22 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Sibling crates from canton-event-graph-syncer are pinned to a release
+    # tag and bumped by hand as part of a release, never by Dependabot.
+    ignore:
+      - dependency-name: client
+      - dependency-name: ledger-api
+      - dependency-name: daml-type-rep
+      - dependency-name: derive-lapi-access
+      - dependency-name: canton-analytics
+      - dependency-name: canton-analytics-reader
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+
+  # Rust itself: bumps the channel in rust-toolchain.toml when a new stable
+  # ships. There is no CI here, so check the PR's branch locally.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly

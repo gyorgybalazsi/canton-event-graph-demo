@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Dependabot now opens a PR when a new Rust stable ships, and no longer
+  proposes bumps to the canton-event-graph-syncer crates, which follow its
+  release tags.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
