@@ -121,6 +121,72 @@ plugins and the daemon's table writer.
 | Each plugin, 10 million offsets into its table | about 5 s |
 | Each chart afterwards | 6–7 ms |
 
+## Spike C: SurrealDB's own table views, `ticket-bench views` (2026-12-05)
+
+Could SurrealDB 4's time-series features replace the analytics daemon and its
+Delta tables for the ticket charts? The feature that fits is the
+*pre-computed table view*: `DEFINE TABLE ticket_day AS SELECT … GROUP BY day`,
+which SurrealDB keeps up to date on every write to `exercised`, inside the
+writing transaction. It holds the same per-day rows the plugins write to
+Delta, with the offer's price looked up by the Accept's target contract and
+the day's first and last offset for the click-through. A second view holds
+the weeks.
+
+Runs on GitHub CI (4 cores, 16 GB), 100,000 full purchases (300,000
+transactions, 2.5 million records and links), one transaction per 500
+purchases written in order, as the syncer writes. Each figure for a view is
+the best of 5 reads; the first read was at most 2 ms slower.
+
+| Step | In memory | On disk (SurrealKV) |
+|---|---|---|
+| Load, plain | 212 s | 312 s |
+| Load, views defined first | 221 s (+4%) | 324 s (+4%) |
+| Raw `GROUP BY`, per day / week | 1,660 / 1,669 ms | 2,210 / 2,216 ms |
+| Raw totals (headline figures) | 1,564 ms | 1,960 ms |
+| **View, per day** (365 rows) | **1.9 ms** | **2.5 ms** |
+| **View, per week** (53 rows) | **0.5 ms** | **0.7 ms** |
+| Day view summed by week | 2.0 ms | 2.8 ms |
+| View totals (headline figures) | 0.4 ms | 0.5 ms |
+| Defining both views on the loaded ledger (backfill) | 3.3 s | 4.0 s |
+| Replaying 500 Accepts as the syncer does (`UPSERT … MERGE`) | 0.02 s, view unchanged | 0.03 s, view unchanged |
+
+Today's pipeline on the same size and machine type (in memory), from the
+same workflow: load 218 s, daemon catch-up 6.1 s, then DataFusion 5–29 ms per
+chart (SurrealQL over raw records 2,190 / 1,440 ms).
+
+Every view agreed with the raw `GROUP BY` on every day and week, before and
+after the replay, and with a backfill. A probe also showed that deleting an
+Accept takes it out of its day.
+
+### What the numbers say
+
+- **Reading a view is as fast as DataFusion over Delta, or faster:** 0.5–2.5 ms
+  against 5–29 ms, and about 1,000 times faster than the raw `GROUP BY`. Like
+  the Delta table, a view holds one row per day, so it stays this fast as the
+  ledger grows.
+- **The views cost the syncer about 4% on writes.**
+- **Adopting them on an existing ledger is one statement:** 3–4 s at 100,000
+  purchases, against the daemon's 5–6 s catch-up. It runs the view's query
+  once over every record, so expect roughly 35–45 s at a million (an
+  extrapolation, not a measurement).
+- **They stay correct under replays and deletes**, and need no offset cursor,
+  plugin state, lag settings or second process.
+
+### Where views fall short of the daemon
+
+- A view is one `SELECT … GROUP BY` over one table. A plugin can run any Rust
+  over several queries and keep state; analytics that need that (sessions,
+  state machines, joins over many hops) still need the daemon, or a
+  `DEFINE EVENT` that writes to a table by hand.
+- A view refreshes only on writes to its `FROM` table. A value it looks up in
+  another table (here the offer's price) is read once, when the Accept is
+  written. That's fine on a ledger, where contracts never change.
+- Every write to the ledger also writes the views, in the same transaction.
+  With several writers at once, rows for the same day would contend; the
+  syncer writes one transaction at a time, so this didn't come up here.
+- The aggregates live in the syncer's SurrealDB, not in object storage that
+  other tools (Spark, DuckDB, BI tools) read.
+
 ## For the demo video
 
 Captions that fit on screen:

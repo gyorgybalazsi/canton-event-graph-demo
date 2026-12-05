@@ -58,6 +58,8 @@ jobs:
       - name: Build the benchmark
         run: cargo build --release -p ticket-bench
       - name: Run
+        env:
+          NAME: ${{ matrix.name }}
         run: |
           nproc; free -g
           set -o pipefail
@@ -68,4 +70,4 @@ jobs:
           done <<'RUNS'
           ${{ matrix.runs }}
           RUNS
-          { echo '### ${{ matrix.name }}'; echo '```text'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### $NAME"; echo '```text'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
