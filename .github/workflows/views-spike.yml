@@ -29,11 +29,16 @@ jobs:
       matrix:
         include:
           - name: views, in memory
-            run: views --url mem://
+            runs: |
+              views --url mem://
+              views --url mem:// --with-views
           - name: views, on disk (SurrealKV)
-            run: views --url surrealkv://bench-skv
+            runs: |
+              views --url surrealkv://bench-plain
+              views --url surrealkv://bench-views --with-views
           - name: daemon + Delta + DataFusion, in memory (today's pipeline)
-            run: surreal --url mem:// --tables bench-surreal-tables plugins/ticket_agreements.wasm plugins/ticket_value.wasm
+            runs: |
+              surreal --url mem:// --tables bench-surreal-tables plugins/ticket_agreements.wasm plugins/ticket_value.wasm
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
@@ -55,5 +60,12 @@ jobs:
       - name: Run
         run: |
           nproc; free -g
-          ./target/release/ticket-bench ${{ matrix.run }} --rows "$ROWS" 2>&1 | tee result.txt
+          set -o pipefail
+          while read -r args; do
+            [ -z "$args" ] && continue
+            # Each run in its own process, so one database's memory is freed before the next.
+            ./target/release/ticket-bench $args --rows "$ROWS" </dev/null 2>&1 | tee -a result.txt
+          done <<'RUNS'
+          ${{ matrix.runs }}
+          RUNS
           { echo '### ${{ matrix.name }}'; echo '```text'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

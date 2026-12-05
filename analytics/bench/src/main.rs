@@ -93,6 +93,10 @@ enum Command {
         /// Purchases per transaction.
         #[arg(long, default_value_t = 500)]
         batch: i64,
+        /// Define the views before loading; without it, load plain, time
+        /// the raw queries, then define the views on the loaded ledger.
+        #[arg(long)]
+        with_views: bool,
     },
 }
 
@@ -127,8 +131,10 @@ fn main() -> Result<()> {
                     pass,
                     rows,
                     batch,
+                    with_views,
                 } => {
                     views::run(views::Args {
+                        with_views,
                         url,
                         namespace,
                         user,

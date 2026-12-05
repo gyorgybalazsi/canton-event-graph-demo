@@ -5,11 +5,12 @@
 //! … GROUP BY`) up to date as records are written: the per-day rows the
 //! ticket plugins write to Delta, but kept by the database itself. This
 //! loads the same made-up purchases as `ticket-bench surreal`, in the
-//! syncer's shape, into two databases of one SurrealDB:
+//! syncer's shape, in one of two ways (run each in its own process):
 //!
-//! - `plain`: the syncer's tables only, as today;
-//! - `views`: the same, with the views defined before the load, so every
-//!   write keeps them up to date.
+//! - plain: the syncer's tables only, as today, then the views defined on
+//!   the loaded ledger;
+//! - `--with-views`: the views defined before the load, so every write
+//!   keeps them up to date.
 //!
 //! It times:
 //!
@@ -85,6 +86,8 @@ pub struct Args {
     pub pass: String,
     pub rows: i64,
     pub batch: i64,
+    /// Define the views before loading; otherwise load plain and backfill.
+    pub with_views: bool,
 }
 
 type Period = (i64, i64, f64);
@@ -101,38 +104,64 @@ pub async fn run(a: Args) -> Result<()> {
         a.batch,
         a.url
     );
-    let plain = connect(&a, "plain").await?;
-    let viewed = connect(&a, "views").await?;
     let calendar = Calendar::new(a.rows);
+    if a.with_views {
+        with_views(&a, &calendar).await
+    } else {
+        plain(&a, &calendar).await
+    }
+}
 
-    // 1. Load.
-    let t_plain = load(&plain, &calendar, a.rows, a.batch, false).await?;
+/// Today's shape: load without views, time the raw `GROUP BY`, then define
+/// the views on the loaded ledger (adopting them on an existing ledger) and
+/// read them.
+async fn plain(a: &Args, calendar: &Calendar) -> Result<()> {
+    let db = connect(a, "plain").await?;
+    let t = load(&db, calendar, a.rows, a.batch, false).await?;
     println!(
-        "load, plain:      {t_plain:>7.1} s ({:.0} purchases/s)",
-        a.rows as f64 / t_plain
+        "load, plain:      {t:>7.1} s ({:.0} purchases/s)",
+        a.rows as f64 / t
     );
-    let t_views = load(&viewed, &calendar, a.rows, a.batch, true).await?;
-    println!(
-        "load, with views: {t_views:>7.1} s ({:.0} purchases/s), {:+.0}% against plain",
-        a.rows as f64 / t_views,
-        (t_views / t_plain - 1.0) * 100.0
-    );
-
-    // 2. Charts.
     println!("charts (best of {REPEATS}, first run in brackets):");
-    let raw_days = timed(&plain, "raw GROUP BY, per day", SURREAL_DAYS, 1).await?;
-    let raw_weeks = timed(&plain, "raw GROUP BY, per week", SURREAL_WEEKS, 1).await?;
-    let raw_totals = totals(&plain, "raw totals (headline)", RAW_TOTALS, 1).await?;
-    let v_days = timed(&viewed, "view, per day", VIEW_DAYS, REPEATS).await?;
-    let v_weeks = timed(&viewed, "view, per week", VIEW_WEEKS, REPEATS).await?;
+    let raw_days = timed(&db, "raw GROUP BY, per day", SURREAL_DAYS, 1).await?;
+    timed(&db, "raw GROUP BY, per week", SURREAL_WEEKS, 1).await?;
+    totals(&db, "raw totals (headline)", RAW_TOTALS, 1).await?;
+
+    let started = Instant::now();
+    db.query(views())
+        .await?
+        .check()
+        .context("defining the views on the loaded ledger")?;
+    let backfill = started.elapsed().as_secs_f64();
+    println!("backfill: defining both views on the loaded ledger took {backfill:.1} s");
+    let b_days = timed(&db, "backfilled view, per day", VIEW_DAYS, REPEATS).await?;
+    check("backfilled per day", &b_days, &raw_days, a.rows)?;
+    println!("  the backfilled day view agrees with the raw records on every day");
+    Ok(())
+}
+
+/// The views defined before the load, so every write keeps them up to date.
+async fn with_views(a: &Args, calendar: &Calendar) -> Result<()> {
+    let db = connect(a, "views").await?;
+    let t = load(&db, calendar, a.rows, a.batch, true).await?;
+    println!(
+        "load, with views: {t:>7.1} s ({:.0} purchases/s)",
+        a.rows as f64 / t
+    );
+    println!("charts (best of {REPEATS}, first run in brackets):");
+    let raw_days = timed(&db, "raw GROUP BY, per day", SURREAL_DAYS, 1).await?;
+    let raw_weeks = timed(&db, "raw GROUP BY, per week", SURREAL_WEEKS, 1).await?;
+    let raw_totals = totals(&db, "raw totals (headline)", RAW_TOTALS, 1).await?;
+    let v_days = timed(&db, "view, per day", VIEW_DAYS, REPEATS).await?;
+    let v_weeks = timed(&db, "view, per week", VIEW_WEEKS, REPEATS).await?;
     let v_wfd = timed(
-        &viewed,
+        &db,
         "day view summed by week",
         VIEW_WEEKS_FROM_DAYS,
         REPEATS,
     )
     .await?;
-    let v_totals = totals(&viewed, "view totals (headline)", VIEW_TOTALS, REPEATS).await?;
+    let v_totals = totals(&db, "view totals (headline)", VIEW_TOTALS, REPEATS).await?;
     check("per day", &v_days, &raw_days, a.rows)?;
     check("per week", &v_weeks, &raw_weeks, a.rows)?;
     check("day view by week", &v_wfd, &raw_weeks, a.rows)?;
@@ -140,30 +169,18 @@ pub async fn run(a: Args) -> Result<()> {
         v_totals.0 == raw_totals.0 && (v_totals.1 - raw_totals.1).abs() <= 0.5,
         "totals differ: view {v_totals:?}, raw {raw_totals:?}"
     );
-    let offsets = first_last_offsets(&viewed).await?;
+    let offsets = first_last_offsets(&db).await?;
     println!(
         "  views and raw records agree on every day and week; day view keeps first/last \
          offsets ({offsets})"
     );
 
-    // 3. Backfill: the views defined on a loaded ledger.
-    let started = Instant::now();
-    plain
-        .query(views())
-        .await?
-        .check()
-        .context("defining the views on plain")?;
-    let backfill = started.elapsed().as_secs_f64();
-    println!("backfill: defining both views on the loaded plain database took {backfill:.1} s");
-    let b_days = timed(&plain, "backfilled view, per day", VIEW_DAYS, REPEATS).await?;
-    check("backfilled per day", &b_days, &raw_days, a.rows)?;
-
-    // 4. Replay: the syncer rewrites the last batch after a restart.
+    // The syncer rewrites the last batch after a restart.
     let replay_from = (a.rows - a.batch + 1).max(1);
     let started = Instant::now();
-    replay(&viewed, replay_from, a.rows).await?;
+    replay(&db, replay_from, a.rows).await?;
     let replay_s = started.elapsed().as_secs_f64();
-    let r_days = timed(&viewed, "view after replay, per day", VIEW_DAYS, 1).await?;
+    let r_days = timed(&db, "view after replay, per day", VIEW_DAYS, 1).await?;
     match check("after replay", &r_days, &raw_days, a.rows) {
         Ok(()) => println!(
             "replay: re-upserting {} Accepts as the syncer does took {replay_s:.2} s; the view \
