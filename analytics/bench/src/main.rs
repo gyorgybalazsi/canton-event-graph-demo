@@ -9,6 +9,7 @@
 //! daemon would write for a ledger that size.
 
 mod surreal;
+mod views;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -73,6 +74,26 @@ enum Command {
         #[arg(required = true)]
         plugins: Vec<PathBuf>,
     },
+    /// Spike: the same ledger with SurrealDB's own pre-computed table views
+    /// instead of the daemon and its Delta tables.
+    Views {
+        /// The SurrealDB server (ws://…), mem:// or surrealkv://<folder>.
+        #[arg(long, default_value = "mem://")]
+        url: String,
+        #[arg(long, default_value = "canton")]
+        namespace: String,
+        /// A root user of the server.
+        #[arg(long, default_value = "root")]
+        user: String,
+        #[arg(long, default_value = "root")]
+        pass: String,
+        /// Purchases to load; each is three transactions (cash, offer, accept).
+        #[arg(long, default_value_t = 100_000)]
+        rows: i64,
+        /// Purchases per transaction.
+        #[arg(long, default_value_t = 500)]
+        batch: i64,
+    },
 }
 
 /// Offsets per commit.
@@ -99,6 +120,24 @@ fn main() -> Result<()> {
                     rows,
                     plugins,
                 } => table(&tables, rows, &plugins).await,
+                Command::Views {
+                    url,
+                    namespace,
+                    user,
+                    pass,
+                    rows,
+                    batch,
+                } => {
+                    views::run(views::Args {
+                        url,
+                        namespace,
+                        user,
+                        pass,
+                        rows,
+                        batch,
+                    })
+                    .await
+                }
                 Command::Surreal {
                     url,
                     namespace,

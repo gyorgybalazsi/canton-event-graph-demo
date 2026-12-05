@@ -43,14 +43,14 @@ use futures_util::{StreamExt, stream};
 use crate::{Calendar, Purchase, purchase};
 
 /// Purchases per load statement.
-const LOAD_BATCH: i64 = 2_000;
+pub(crate) const LOAD_BATCH: i64 = 2_000;
 /// Load statements in flight at once.
 const LOAD_PARALLEL: usize = 4;
 
 /// The syncer's tables and indexes for what is loaded here (from its
 /// `store::SCHEMA`). The offset indexes are built up front, not
 /// `CONCURRENTLY`, as the tables are still empty.
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 DEFINE TABLE IF NOT EXISTS transaction TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS created TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS exercised TYPE NORMAL SCHEMALESS;
@@ -82,7 +82,7 @@ pub const OFFSETS_PER_PURCHASE: i64 = 3;
 
 /// The per-day numbers the plugins' tables hold, asked of SurrealDB itself:
 /// each day's start (seconds since 1970), agreements and value.
-const SURREAL_DAYS: &str = "\
+pub(crate) const SURREAL_DAYS: &str = "\
 SELECT period, count() AS agreements, math::sum(price) AS value FROM ( \
     SELECT time::unix(time::floor(transaction_effective_at, 1d)) AS period, \
         <float> type::record('created', target_contract_id).create_arguments.price AS price \
@@ -92,7 +92,7 @@ SELECT period, count() AS agreements, math::sum(price) AS value FROM ( \
 /// The same by Monday-to-Sunday week. `time::floor` counts weeks from
 /// 1970-01-01, a Thursday, so the times are moved three days on and the
 /// weeks back again.
-const SURREAL_WEEKS: &str = "\
+pub(crate) const SURREAL_WEEKS: &str = "\
 SELECT period, count() AS agreements, math::sum(price) AS value FROM ( \
     SELECT time::unix(time::floor(transaction_effective_at + 3d, 1w) - 3d) AS period, \
         <float> type::record('created', target_contract_id).create_arguments.price AS price \
@@ -220,10 +220,10 @@ async fn load(db: &Db, rows: i64) -> Result<f64> {
 /// Records and links each purchase writes: 3 transactions, 4 contracts,
 /// 3 choices, and 15 links (3 `action`, 3 `requested`, 4 `consequence`,
 /// 3 `target`, 2 `consumes`). Parties come on top, once each.
-const RECORDS_PER_PURCHASE: i64 = 25;
+pub(crate) const RECORDS_PER_PURCHASE: i64 = 25;
 
 /// The demo's bank, which issues every buyer's cash.
-const BANK: &str = "ScroogeBank::1220aa";
+pub(crate) const BANK: &str = "ScroogeBank::1220aa";
 
 /// The contract ids of purchase `n`: its cash, the cash the organizer gets,
 /// the offer and the agreement, in the ledger's hex style.
@@ -234,7 +234,7 @@ fn contract_ids(n: i64) -> [String; 4] {
 /// Purchases `from..=to` as the syncer writes them. Purchase `n` is three
 /// transactions: the cash at offset `3n - 2`, the offer at `3n - 1` (one and
 /// two minutes before the purchase) and the accept at `3n`.
-fn purchases_sql(calendar: &Calendar, from: i64, to: i64) -> String {
+pub(crate) fn purchases_sql(calendar: &Calendar, from: i64, to: i64) -> String {
     let all: Vec<(i64, Purchase)> = (from..=to).map(|n| (n, purchase(calendar, n))).collect();
     let mut tx = Vec::new();
     let mut created = Vec::new();
@@ -460,7 +460,7 @@ fn choice(
     )
 }
 
-fn party_row(party: &str) -> String {
+pub(crate) fn party_row(party: &str) -> String {
     let name = party.split("::").next().unwrap_or(party);
     format!("{{ id: '{party}', party_id: '{party}', name: '{name}' }}")
 }
@@ -572,7 +572,11 @@ async fn head_to_head(db: &Db, tables: &Location, rows: i64) -> Result<()> {
                 panel.millis,
                 frame.rows()
             );
-            for other in board.panels.iter().filter(|p| p.panel.kind != PanelKind::Bar) {
+            for other in board
+                .panels
+                .iter()
+                .filter(|p| p.panel.kind != PanelKind::Bar)
+            {
                 if let Err(e) = &other.frame {
                     bail!("{table}: the panel {} failed: {e}", other.panel.title);
                 }
@@ -613,14 +617,14 @@ fn periods(frame: &Frame, column: &str) -> Result<Vec<(i64, f64)>> {
 
 /// Equal periods and amounts; the chart shows value in whole units, and sums
 /// may differ in their last digits.
-fn same(a: &[(i64, f64)], b: &[(i64, f64)]) -> bool {
+pub(crate) fn same(a: &[(i64, f64)], b: &[(i64, f64)]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
             .all(|(x, y)| x.0 == y.0 && (x.1 - y.1).abs() <= 0.5 + 1e-9 * y.1.abs())
 }
 
-fn first_difference(a: &[(i64, f64)], b: &[(i64, f64)]) -> String {
+pub(crate) fn first_difference(a: &[(i64, f64)], b: &[(i64, f64)]) -> String {
     match a.iter().zip(b).find(|(x, y)| !same(&[**x], &[**y])) {
         Some((x, y)) => format!("tables {x:?}, SurrealDB {y:?}"),
         None => format!(

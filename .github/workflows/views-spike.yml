@@ -1,0 +1,59 @@
+# Spike: SurrealDB's pre-computed table views against the analytics daemon's
+# Delta tables, on the same made-up ticket ledger. Runs on pushes to the
+# spike branch, or by hand with a size.
+name: views spike
+
+on:
+  push:
+    branches: [spike-surreal-time-series-views]
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: Purchases to load (three transactions each)
+        default: "100000"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  ROWS: ${{ inputs.rows || '100000' }}
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: views, in memory
+            run: views --url mem://
+          - name: views, on disk (SurrealKV)
+            run: views --url surrealkv://bench-skv
+          - name: daemon + Delta + DataFusion, in memory (today's pipeline)
+            run: surreal --url mem:// --tables bench-surreal-tables plugins/ticket_agreements.wasm plugins/ticket_value.wasm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            analytics/plugins -> target
+      - name: Build the plugins
+        run: |
+          (cd analytics/plugins && cargo build --locked --release --target wasm32-wasip2)
+          mkdir -p plugins
+          cp analytics/plugins/target/wasm32-wasip2/release/ticket_agreements.wasm analytics/plugins/target/wasm32-wasip2/release/ticket_value.wasm plugins/
+      - name: Build the benchmark
+        run: cargo build --release -p ticket-bench
+      - name: Run
+        run: |
+          nproc; free -g
+          ./target/release/ticket-bench ${{ matrix.run }} --rows "$ROWS" 2>&1 | tee result.txt
+          { echo '### ${{ matrix.name }}'; echo '```text'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
